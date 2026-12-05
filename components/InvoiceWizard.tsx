@@ -3,7 +3,9 @@
 import React, { useMemo, useRef, useState } from "react";
 import type { Customer, Invoice, InvoiceLine, InvoiceStatus, Product, Supplier } from "@/lib/domain";
 import { genId } from "@/lib/domain";
-import type { Column, TemplateRecord } from "@/lib/templateTypes";
+import type { Column, TemplateDoc, TemplateRecord } from "@/lib/templateTypes";
+import { tokenizeCompanyNames } from "@/lib/templateTokens";
+import { randomInvoiceNumber } from "@/lib/invoiceNumber";
 import { compLine, compTotals, money as formatMoney, CURRENCY, CURRENCIES, taxOf } from "@/lib/calc";
 import InvoicePaper from "./InvoicePaper";
 
@@ -24,10 +26,27 @@ interface Draft {
   amountPaid: number | string;
   taxEnabled: boolean;
   taxRate: number | string;
+  stamp: boolean;
   lines: InvoiceLine[];
 }
 
 const STEPS = ["Template", "Parties", "Products", "Review"];
+
+/** A copy of the template whose Text/Heading blocks say "{{company}}" wherever
+ * they literally name one of the user's companies, so a footer like "Thank you
+ * for shopping with Acme" follows the company chosen for this invoice. */
+function withCompanyTokens(doc: TemplateDoc, names: string[]): TemplateDoc {
+  const header = doc.blocks.find((b) => b.type === "header");
+  const all = [...names, (header?.props?.supplierName as string) || ""];
+  return {
+    ...doc,
+    blocks: doc.blocks.map((b) =>
+      (b.type === "text" || b.type === "heading") && typeof b.props.text === "string"
+        ? { ...b, props: { ...b.props, text: tokenizeCompanyNames(b.props.text, all) } }
+        : b
+    ),
+  };
+}
 
 export default function InvoiceWizard({
   suppliers,
@@ -52,6 +71,7 @@ export default function InvoiceWizard({
   const [saving, setSaving] = useState(false);
   const [productQuery, setProductQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]); // product ids ticked in the dropdown, added together
   const searchRef = useRef<HTMLInputElement>(null);
   const [quickAdd, setQuickAdd] = useState<Kind | null>(null);
 
@@ -70,11 +90,12 @@ export default function InvoiceWizard({
           amountPaid: initial.amountPaid,
           taxEnabled: !!initial.taxEnabled,
           taxRate: +initial.taxRate || 0,
+          stamp: !!initial.stamp,
           lines: initial.lines.map((l) => ({ ...l })),
         }
       : {
           currency: CURRENCY,
-          number: "INV-" + String(1000 + Math.floor(Math.random() * 8999)),
+          number: randomInvoiceNumber(),
           orderId: "",
           date: today(),
           dueDate: today(14),
@@ -85,6 +106,7 @@ export default function InvoiceWizard({
           amountPaid: 0,
           taxEnabled: !!suppliers[0]?.taxEnabled,
           taxRate: +(suppliers[0]?.taxRate ?? 0) || 0,
+          stamp: true,
           lines: [],
         },
   );
@@ -117,11 +139,12 @@ export default function InvoiceWizard({
       templateName: tpl?.name ?? "",
       supplier,
       customer,
-      template: tpl ? tpl.doc : null,
+      template: tpl ? withCompanyTokens(tpl.doc, suppliers.map((s) => s.name)) : null,
       lines: draft.lines,
       amountPaid: +draft.amountPaid || 0,
       taxEnabled: draft.taxEnabled,
       taxRate: +draft.taxRate || 0,
+      stamp: draft.stamp,
       total: compTotals(draft.lines, draft.amountPaid, taxOf(draft)).total,
     };
   };
@@ -129,17 +152,27 @@ export default function InvoiceWizard({
   const preview = useMemo(buildInvoice, [draft, templates, suppliers, customers, initial]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* line item ops */
-  const addProduct = (pid: string) => {
-    const p = products.find((x) => x.id === pid);
-    if (!p) return;
+  // Adds each product as a line (or bumps qty by 1 if it's already on the invoice).
+  const addProducts = (pids: string[]) => {
     setDraft((d) => {
       const lines = [...d.lines];
-      const ex = lines.findIndex((l) => l.productId === pid);
-      if (ex >= 0) lines[ex] = { ...lines[ex], qty: (+lines[ex].qty || 0) + 1 };
-      else lines.push({ productId: p.id, description: p.title, asin: p.asin, sku: p.sku, qty: 1, unitPrice: p.unitPrice, discountPct: p.discountPct });
+      for (const pid of pids) {
+        const p = products.find((x) => x.id === pid);
+        if (!p) continue;
+        const ex = lines.findIndex((l) => l.productId === pid);
+        if (ex >= 0) lines[ex] = { ...lines[ex], qty: (+lines[ex].qty || 0) + 1 };
+        else lines.push({ productId: p.id, description: p.title, asin: p.asin, sku: p.sku, qty: 1, unitPrice: p.unitPrice, discountPct: p.discountPct });
+      }
       return { ...d, lines };
     });
     setProductQuery("");
+  };
+  const togglePick = (pid: string) => setPicked((ps) => (ps.includes(pid) ? ps.filter((x) => x !== pid) : [...ps, pid]));
+  const addPicked = () => {
+    addProducts(picked);
+    setPicked([]);
+    setSearchFocused(false);
+    searchRef.current?.blur();
   };
   const addBlank = () => setDraft((d) => ({ ...d, lines: [...d.lines, { productId: "", description: "", asin: "—", qty: 1, unitPrice: 0, discountPct: 0 }] }));
   const patchLine = (i: number, patch: Partial<InvoiceLine>) => setDraft((d) => ({ ...d, lines: d.lines.map((l, idx) => (idx === i ? { ...l, ...patch } : l)) }));
@@ -224,7 +257,12 @@ export default function InvoiceWizard({
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
                 <PartyPicker label="Your Company (Seller)" value={draft.supplierId} onChange={selectSupplier} options={suppliers.map((s) => ({ id: s.id, label: s.name }))} onAdd={() => setQuickAdd("suppliers")} />
                 <PartyPicker label="Bill To (Customer)" value={draft.customerId} onChange={(v) => set({ customerId: v })} options={customers.map((c) => ({ id: c.id, label: c.store }))} onAdd={() => setQuickAdd("customers")} />
-                <Field label="Invoice #"><input value={draft.number} onChange={(e) => set({ number: e.target.value })} style={inp} /></Field>
+                <Field label="Invoice #">
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <input value={draft.number} onChange={(e) => set({ number: e.target.value })} style={{ ...inp, flex: 1 }} />
+                    <button type="button" title="Generate a new random number" aria-label="Generate a new invoice number" onClick={() => set({ number: randomInvoiceNumber() })} style={{ ...ghost, padding: "0 12px" }}>↻</button>
+                  </div>
+                </Field>
                 <Field label="Amazon Order ID (optional)"><input value={draft.orderId} onChange={(e) => set({ orderId: e.target.value })} placeholder="111-2223334-5556667" style={inp} /></Field>
                 <Field label="Date"><input type="date" value={toISO(draft.date)} onChange={(e) => set({ date: toDisplay(e.target.value) })} style={inp} /></Field>
                 <Field label="Due Date"><input type="date" value={toISO(draft.dueDate)} onChange={(e) => set({ dueDate: toDisplay(e.target.value) })} style={inp} /></Field>
@@ -242,7 +280,6 @@ export default function InvoiceWizard({
                   </select>
                   <div style={{ fontSize: 11, color: "#7c8598", marginTop: 5 }}>Enter prices and payments in this currency. Changing currency keeps the same amounts; no exchange conversion.</div>
                 </Field>
-                <Field label="Amount Paid"><input value={String(draft.amountPaid)} onChange={(e) => set({ amountPaid: e.target.value })} style={inp} /></Field>
               </div>
             </>
           )}
@@ -263,14 +300,31 @@ export default function InvoiceWizard({
                   />
                   <button onClick={addBlank} style={ghost}>+ Blank row</button>
                 </div>
-                {searchFocused && dropList.length > 0 && (
-                  <div style={{ position: "absolute", zIndex: 20, left: 0, right: 0, top: 44, background: "#fff", border: "1px solid #e2e8f5", borderRadius: 11, boxShadow: "0 14px 34px rgba(20,30,60,.18)", overflow: "auto", maxHeight: 300 }}>
-                    {dropList.map((m) => (
-                      <div key={m.id} className="dc-hover-row" onMouseDown={(e) => { e.preventDefault(); addProduct(m.id); setProductQuery(""); setSearchFocused(false); searchRef.current?.blur(); }} style={{ display: "flex", justifyContent: "space-between", padding: "9px 12px", cursor: "pointer", borderBottom: "1px solid #f4f6fb" }}>
-                        <div><div style={{ fontSize: 12.5, fontWeight: 700 }}>{m.title}</div><div style={{ fontSize: 10, color: "#9aa3b5", fontWeight: 600 }}>Barcode {m.asin} · {m.sku}</div></div>
-                        <div style={{ fontSize: 12.5, fontWeight: 800, color: "#2f6bed" }}>{money(m.unitPrice)}</div>
+                {searchFocused && (dropList.length > 0 || picked.length > 0) && (
+                  <div style={{ position: "absolute", zIndex: 20, left: 0, right: 0, top: 44, background: "#fff", border: "1px solid #e2e8f5", borderRadius: 11, boxShadow: "0 14px 34px rgba(20,30,60,.18)", overflow: "hidden", display: "flex", flexDirection: "column", maxHeight: 360 }}>
+                    <div style={{ overflow: "auto", flex: 1 }}>
+                      {dropList.map((m) => {
+                        const on = picked.includes(m.id);
+                        return (
+                          // preventDefault keeps focus in the search box, so the list stays open while ticking several products
+                          <div key={m.id} className="dc-hover-row" onMouseDown={(e) => { e.preventDefault(); togglePick(m.id); }} style={{ display: "flex", alignItems: "center", gap: 10, padding: "9px 12px", cursor: "pointer", borderBottom: "1px solid #f4f6fb", background: on ? "#eef3fd" : undefined }}>
+                            <input type="checkbox" readOnly checked={on} tabIndex={-1} style={{ accentColor: "#2f6bed", pointerEvents: "none" }} />
+                            <div style={{ flex: 1 }}><div style={{ fontSize: 12.5, fontWeight: 700 }}>{m.title}</div><div style={{ fontSize: 10, color: "#9aa3b5", fontWeight: 600 }}>Barcode {m.asin} · {m.sku}</div></div>
+                            <div style={{ fontSize: 12.5, fontWeight: 800, color: "#2f6bed" }}>{money(m.unitPrice)}</div>
+                          </div>
+                        );
+                      })}
+                      {dropList.length === 0 && <div style={{ padding: "10px 12px", fontSize: 12, color: "#9aa3b5" }}>No products match.</div>}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "8px 12px", borderTop: "1px solid #e2e8f5", background: "#fbfcfe" }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 700, color: "#7c8598" }}>{picked.length ? `${picked.length} selected` : "Tick one or more products"}</span>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        {picked.length > 0 && <button onMouseDown={(e) => { e.preventDefault(); setPicked([]); }} style={{ ...ghost, padding: "6px 10px" }}>Clear</button>}
+                        <button disabled={!picked.length} onMouseDown={(e) => { e.preventDefault(); addPicked(); }} style={{ border: "none", background: picked.length ? "#2f6bed" : "#c9d6f3", color: "#fff", fontWeight: 800, fontSize: 12, padding: "6px 12px", borderRadius: 8, cursor: picked.length ? "pointer" : "default" }}>
+                          Add {picked.length || ""} product{picked.length === 1 ? "" : "s"}
+                        </button>
                       </div>
-                    ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -301,6 +355,17 @@ export default function InvoiceWizard({
                 ))}
                 {draft.lines.length === 0 && <Empty>No line items yet — search or pick a product above.</Empty>}
               </div>
+
+              {/* payment comes last: you know the total only once the products are in */}
+              {draft.lines.length > 0 && (
+                <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px solid #eef1f7", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, alignItems: "end" }}>
+                  <Field label="Amount Paid"><input value={String(draft.amountPaid)} onChange={(e) => set({ amountPaid: e.target.value })} style={inp} /></Field>
+                  <div style={{ display: "flex", gap: 6, alignItems: "center", justifyContent: "flex-end", paddingBottom: 9 }}>
+                    <button type="button" onClick={() => set({ amountPaid: +totals.total.toFixed(2) })} style={{ ...ghost, padding: "7px 11px", fontSize: 11.5 }}>Paid in full</button>
+                    <span style={{ fontSize: 12, color: "#7c8598", fontWeight: 700 }}>Balance <b style={{ color: totals.balance > 0 ? "#d64545" : "#1f9d63" }}>{money(totals.balance)}</b></span>
+                  </div>
+                </div>
+              )}
             </>
           )}
 
@@ -334,6 +399,11 @@ export default function InvoiceWizard({
               </div>
               <div style={{ height: 1, background: "#eef1f7", margin: "6px 0" }} />
               <Row k="Total" v={money(totals.total)} strong />
+              <div style={{ height: 1, background: "#eef1f7", margin: "8px 0 6px" }} />
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, color: "#5b6478", cursor: "pointer" }}>
+                  <input type="checkbox" checked={draft.stamp} onChange={(e) => set({ stamp: e.target.checked })} style={{ accentColor: "#2f6bed" }} />
+                  Company stamp
+                </label>
             </div>
           </div>
         )}
@@ -343,6 +413,14 @@ export default function InvoiceWizard({
       <div style={{ display: "flex", justifyContent: "space-between", marginTop: 16 }}>
         <button onClick={() => (step === 0 ? onCancel() : setStep(step - 1))} style={ghost}>{step === 0 ? "Cancel" : "← Back"}</button>
         <div style={{ display: "flex", gap: 10 }}>
+          {step === 3 && (
+            <div style={{ display: "flex", alignItems: "center" }}>
+              <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, color: "#5b6478", cursor: "pointer" }}>
+                  <input type="checkbox" checked={draft.stamp} onChange={(e) => set({ stamp: e.target.checked })} style={{ accentColor: "#2f6bed" }} />
+                  Company stamp
+                </label>
+            </div>
+          )}
           {step === 3 && <button onClick={() => window.print()} style={ghost}>Print / PDF</button>}
           {step < 3 ? (
             <button onClick={() => canNext && setStep(step + 1)} disabled={!canNext} style={{ ...primary, opacity: canNext ? 1 : 0.5 }}>Next →</button>

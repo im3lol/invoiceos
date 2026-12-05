@@ -37,3 +37,18 @@ export function singleToken(s: string): string | null {
   const matches = [...(s || "").matchAll(RE)];
   return matches.length === 1 ? matches[0][1] : null;
 }
+
+/** Tokens a free-text block (Text Box / Heading) can use, e.g.
+ * "Thank you for shopping with {{company}}". */
+export const TEXT_TOKENS = ["company", "customer", "number", "date", "due", "orderId"] as const;
+
+/** Turn every literal company name in `s` into "{{company}}" so a footer typed
+ * as "Thanks for shopping with Acme" follows whichever company the invoice is
+ * issued from. Longest names first so "Acme Trading" wins over "Acme"; matches
+ * are whole-word and case-insensitive. */
+export function tokenizeCompanyNames(s: string, names: string[]): string {
+  const uniq = [...new Set(names.map((n) => (n || "").trim()).filter((n) => n.length >= 2))].sort((a, b) => b.length - a.length);
+  if (!uniq.length || !s) return s || "";
+  const esc = uniq.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return s.replace(new RegExp(`(?<![\\p{L}\\p{N}])(?:${esc.join("|")})(?![\\p{L}\\p{N}])`, "giu"), "{{company}}");
+}
