@@ -44,6 +44,13 @@ export interface InvoiceLine {
   discountPct: number | string;
   custom?: Record<string, string>; // values for template custom columns, keyed by column id
 }
+/** Top-left corner of the stamp, in unscaled invoice-paper pixels (paper is 720px wide). */
+export interface StampPos {
+  x: number;
+  y: number;
+}
+/** "large" = one big diagonal brand name mid-page; "double" = two, at the upper and lower thirds. */
+export type Watermark = "large" | "double";
 export type InvoiceStatus = "Paid" | "Pending" | "Overdue";
 
 /** Full, render-ready invoice. Party/template data are snapshotted so a saved
@@ -68,6 +75,8 @@ export interface Invoice {
   taxEnabled: boolean; // snapshot of the company's tax setting (toggleable per invoice)
   taxRate: number; // tax percentage applied to this invoice
   stamp?: boolean; // print the faded company stamp beside the totals (absent on older invoices = off)
+  watermark?: Watermark; // faded brand name behind the content; absent = none
+  stampPos?: StampPos; // where the user dragged the stamp, in paper px; absent = beside the totals
   total: number;
 }
 

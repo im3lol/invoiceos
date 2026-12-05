@@ -3,7 +3,7 @@
 import React from "react";
 import type { Block, ColField, Column, TemplateDoc, TotalRow } from "@/lib/templateTypes";
 import { defaultDoc, fontFamily } from "@/lib/templateTypes";
-import type { Invoice, InvoiceLine } from "@/lib/domain";
+import type { Invoice, InvoiceLine, StampPos, Watermark } from "@/lib/domain";
 import { compLine, compTotals, money as formatMoney, taxOf } from "@/lib/calc";
 import { HIDE_WHEN_ZERO, fillTokens, hasToken, singleToken } from "@/lib/templateTokens";
 import { seededUnit } from "@/lib/invoiceNumber";
@@ -52,13 +52,16 @@ const STAMP_INK = "#1d4ed8";
 /** Faded round "rubber stamp" with the company's name, printed beside the
  * totals. Pure SVG so it prints crisp and needs no uploaded image: the name
  * runs around the top of the ring, the tax id / website around the bottom. */
-export function CompanyStamp({ name, sub, date, color, size = 132, seed = "" }: { name: string; sub?: string; date?: string; color: string; size?: number; seed?: string }) {
+export const STAMP_SIZE = 132;
+
+export function CompanyStamp({ name, sub, color, size = STAMP_SIZE, seed = "", nudge = true }: { name: string; sub?: string; color: string; size?: number; seed?: string; nudge?: boolean }) {
   // A hand-pressed look: each invoice gets its own tilt (-22°..-4° or 4°..14°)
   // and a small nudge, seeded by the invoice so it never changes on re-render.
   const r1 = seededUnit(seed + "|tilt");
   const tilt = r1 < 0.7 ? -22 + (r1 / 0.7) * 18 : 4 + ((r1 - 0.7) / 0.3) * 10;
-  const dx = Math.round((seededUnit(seed + "|x") - 0.5) * 36);
-  const dy = Math.round((seededUnit(seed + "|y") - 0.5) * 12);
+  // No nudge once the user has placed the stamp by hand — it goes exactly there.
+  const dx = nudge ? Math.round((seededUnit(seed + "|x") - 0.5) * 36) : 0;
+  const dy = nudge ? Math.round((seededUnit(seed + "|y") - 0.5) * 12) : 0;
   const opacity = 0.32 + seededUnit(seed + "|ink") * 0.12;
   const id = React.useId().replace(/:/g, "");
   const top = (name || "Company").toUpperCase();
@@ -82,10 +85,31 @@ export function CompanyStamp({ name, sub, date, color, size = 132, seed = "" }: 
           <textPath href={`#${id}b`} startOffset="50%">{bottom}</textPath>
         </text>
       )}
-      <text x="60" y="61" fill={color} fontSize="17" fontWeight="900" textAnchor="middle" direction="rtl" fontFamily="Tahoma, Arial, sans-serif">مدفوع</text>
-      {date && <text x="60" y="74" fill={color} fontSize="7.5" fontWeight="700" textAnchor="middle">{date}</text>}
+      <text x="60" y="66" fill={color} fontSize="19" fontWeight="900" textAnchor="middle" direction="rtl" fontFamily="Tahoma, Arial, sans-serif">مدفوع</text>
       <text x="22" y="64" fill={color} fontSize="9" textAnchor="middle">★</text>
       <text x="98" y="64" fill={color} fontSize="9" textAnchor="middle">★</text>
+    </svg>
+  );
+}
+
+/** Faded brand name behind the invoice content, as anti-copy "security
+ * paper". Inline SVG (not a CSS background) so it prints even when the
+ * browser's "print backgrounds" option is off. */
+function BrandWatermark({ text, kind, color }: { text: string; kind: Watermark; color: string }) {
+  const label = text.trim().toUpperCase();
+  if (!label) return null;
+  // One or two big diagonal names, very faint — present on close look and on
+  // a photocopy, but never competing with the invoice content.
+  const size = Math.round(Math.min(100, 950 / Math.max(label.length, 4)));
+  const ys = kind === "double" ? [300, 740] : [509];
+  return (
+    // Fixed first-page box so each rotation pivots on its own line's centre.
+    <svg width={720} height={1018} viewBox="0 0 720 1018" style={{ position: "absolute", left: 0, top: 0 }} aria-hidden="true">
+      {ys.map((y) => (
+        <text key={y} x={360} y={y} fill={color} fillOpacity={0.035} fontSize={size} fontWeight={900} letterSpacing={4} textAnchor="middle" dominantBaseline="middle" fontFamily="Manrope, Tahoma, Arial, sans-serif" transform={`rotate(-32 360 ${y})`}>
+          {label}
+        </text>
+      ))}
     </svg>
   );
 }
@@ -93,13 +117,84 @@ export function CompanyStamp({ name, sub, date, color, size = 132, seed = "" }: 
 /* Renders a real invoice using a template for STYLE + static content, while
  * header / addresses / product table / totals are filled with invoice data. */
 
-function InvoicePaperBase({ invoice, scale = 1 }: { invoice: Invoice; scale?: number }) {
+/** Pointer-drag for the stamp. Works at any preview scale: the paper's
+ * on-screen width / 720 gives the scale, so positions are stored in real
+ * paper pixels. The position is kept locally while dragging (smooth, no
+ * parent re-render per frame) and handed to `onMove` on release. */
+function useStampDrag(paperRef: React.RefObject<HTMLDivElement | null>, onMove?: (p: StampPos) => void) {
+  const [live, setLive] = React.useState<StampPos | null>(null);
+  const liveRef = React.useRef<StampPos | null>(null);
+  const onMoveRef = React.useRef(onMove);
+  onMoveRef.current = onMove;
+  if (!onMove) return { live: null, handlers: undefined };
+  const set = (p: StampPos | null) => {
+    liveRef.current = p;
+    setLive(p);
+  };
+  // Window listeners rather than pointer capture: the first move re-parents the
+  // stamp (from beside the totals to free placement), which would drop a capture.
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const paper = paperRef.current;
+    if (!paper || e.button !== 0) return;
+    e.preventDefault();
+    const r = paper.getBoundingClientRect();
+    const k = r.width / 720;
+    const s = e.currentTarget.getBoundingClientRect();
+    // where inside the stamp it was grabbed, so it doesn't jump to the cursor
+    const ox = (e.clientX - s.left) / k;
+    const oy = (e.clientY - s.top) / k;
+    set({ x: Math.round((s.left - r.left) / k), y: Math.round((s.top - r.top) / k) });
+    let moved = false; // a plain click must not pin the stamp where it already is
+    const move = (ev: PointerEvent) => {
+      moved = true;
+      const pr = paper.getBoundingClientRect();
+      const kk = pr.width / 720;
+      set({
+        x: Math.round(Math.min(Math.max((ev.clientX - pr.left) / kk - ox, 0), 720 - STAMP_SIZE)),
+        y: Math.round(Math.min(Math.max((ev.clientY - pr.top) / kk - oy, 0), pr.height / kk - STAMP_SIZE)),
+      });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      const final = liveRef.current;
+      if (final && moved) onMoveRef.current?.(final);
+      set(null);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+  return { live, handlers: { onPointerDown } };
+}
+
+function InvoicePaperBase({ invoice, scale = 1, onStampMove }: { invoice: Invoice; scale?: number; onStampMove?: (p: StampPos) => void }) {
   const doc: TemplateDoc = invoice.template || defaultDoc();
   const S = doc.page;
+  const paperRef = React.useRef<HTMLDivElement>(null);
+  const { live, handlers } = useStampDrag(paperRef, onStampMove);
+  const sup = invoice.supplier;
+  const pos = live || invoice.stampPos || null;
+  const editable = !!handlers;
+
+  const stampEl = invoice.stamp && sup ? (
+    <div
+      {...handlers}
+      className={editable ? "stamp-draggable" : undefined}
+      title={editable ? "Drag to move the stamp" : undefined}
+      style={{ width: STAMP_SIZE, height: STAMP_SIZE, cursor: editable ? (live ? "grabbing" : "grab") : undefined, touchAction: editable ? "none" : undefined, userSelect: "none", outline: editable && live ? "1.5px dashed #93b4f5" : undefined, borderRadius: "50%" }}
+    >
+      <CompanyStamp name={sup.name} sub={sup.taxId || sup.website} color={STAMP_INK} seed={invoice.id + invoice.number} nudge={!pos} />
+    </div>
+  ) : null;
+
   const paper = (
     <div
+      ref={paperRef}
       className="invoice-paper"
       style={{
+        position: "relative",
         width: 720,
         minHeight: 1018,
         background: "#fff",
@@ -110,9 +205,18 @@ function InvoicePaperBase({ invoice, scale = 1 }: { invoice: Invoice; scale?: nu
         color: "#1e2433",
       }}
     >
-      {doc.blocks.map((b) => (
-        <RenderBlock key={b.id} block={b} invoice={invoice} doc={doc} />
-      ))}
+      {invoice.watermark && sup?.name && (
+        <div style={{ position: "absolute", inset: 0, overflow: "hidden", borderRadius: 6, pointerEvents: "none" }}>
+          <BrandWatermark text={sup.name} kind={invoice.watermark} color={S.primary} />
+        </div>
+      )}
+      {/* positioned so the content paints above the absolutely-placed watermark */}
+      <div style={{ position: "relative" }}>
+        {doc.blocks.map((b) => (
+          <RenderBlock key={b.id} block={b} invoice={invoice} doc={doc} stamp={pos ? null : stampEl} />
+        ))}
+      </div>
+      {pos && stampEl && <div style={{ position: "absolute", left: pos.x, top: pos.y, zIndex: 5 }}>{stampEl}</div>}
     </div>
   );
   if (scale === 1) return paper;
@@ -128,7 +232,7 @@ function InvoicePaperBase({ invoice, scale = 1 }: { invoice: Invoice; scale?: nu
 const InvoicePaper = React.memo(InvoicePaperBase);
 export default InvoicePaper;
 
-function RenderBlock({ block, invoice, doc }: { block: Block; invoice: Invoice; doc: TemplateDoc }) {
+function RenderBlock({ block, invoice, doc, stamp: stampEl }: { block: Block; invoice: Invoice; doc: TemplateDoc; stamp: React.ReactNode }) {
   const money = (n: number) => formatMoney(n, invoice.currency);
   const p = block.props as Record<string, unknown>;
   const page = doc.page;
@@ -257,11 +361,9 @@ function RenderBlock({ block, invoice, doc }: { block: Block; invoice: Invoice; 
     }
     case "totals": {
       const t = compTotals(invoice.lines, invoice.amountPaid, taxOf(invoice));
-      // The stamp sits in the empty space left of the totals column.
-      const stamp = invoice.stamp && sup ? (
-        <div style={{ flex: 1, display: "flex", alignItems: "flex-end", justifyContent: "center", paddingTop: 10 }}>
-          <CompanyStamp name={sup.name} sub={sup.taxId || sup.website} date={invoice.date} color={STAMP_INK} seed={invoice.id + invoice.number} />
-        </div>
+      // Until the user drags it elsewhere, the stamp sits in the empty space left of the totals column.
+      const stamp = stampEl ? (
+        <div style={{ flex: 1, display: "flex", alignItems: "flex-end", justifyContent: "center", paddingTop: 10 }}>{stampEl}</div>
       ) : null;
       const row = (label: string, val: string, strong?: boolean, color?: string, key?: React.Key) => (
         <div key={key} style={{ display: "flex", justifyContent: "space-between", padding: "5px 0", fontSize: strong ? 14 : 12, fontWeight: strong ? 800 : 500 }}>
