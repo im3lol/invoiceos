@@ -82,8 +82,8 @@ export function CompanyStamp({ name, sub, date, color, size = 132, seed = "" }: 
           <textPath href={`#${id}b`} startOffset="50%">{bottom}</textPath>
         </text>
       )}
-      <text x="60" y="58" fill={color} fontSize="10.5" fontWeight="900" letterSpacing="1.2" textAnchor="middle">APPROVED</text>
-      {date && <text x="60" y="71" fill={color} fontSize="7.5" fontWeight="700" textAnchor="middle">{date}</text>}
+      <text x="60" y="61" fill={color} fontSize="17" fontWeight="900" textAnchor="middle" direction="rtl" fontFamily="Tahoma, Arial, sans-serif">مدفوع</text>
+      {date && <text x="60" y="74" fill={color} fontSize="7.5" fontWeight="700" textAnchor="middle">{date}</text>}
       <text x="22" y="64" fill={color} fontSize="9" textAnchor="middle">★</text>
       <text x="98" y="64" fill={color} fontSize="9" textAnchor="middle">★</text>
     </svg>
