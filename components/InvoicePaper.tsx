@@ -6,6 +6,7 @@ import { defaultDoc, fontFamily } from "@/lib/templateTypes";
 import type { Invoice, InvoiceLine } from "@/lib/domain";
 import { compLine, compTotals, money as formatMoney, taxOf } from "@/lib/calc";
 import { HIDE_WHEN_ZERO, fillTokens, hasToken, singleToken } from "@/lib/templateTokens";
+import { seededUnit } from "@/lib/invoiceNumber";
 
 /** Formatted + raw values for every {{token}} the totals block can reference. */
 function totalsCtx(t: ReturnType<typeof compTotals>, currency: string) {
@@ -43,6 +44,50 @@ function cellValue(col: RenderCol, l: InvoiceLine, i: number, currency: string):
     case "custom": return (l.custom && l.custom[col.id]) || "";
     default: return "";
   }
+}
+
+/** Classic blue stamp-pad ink — reads as a real stamp on any template palette. */
+const STAMP_INK = "#1d4ed8";
+
+/** Faded round "rubber stamp" with the company's name, printed beside the
+ * totals. Pure SVG so it prints crisp and needs no uploaded image: the name
+ * runs around the top of the ring, the tax id / website around the bottom. */
+export function CompanyStamp({ name, sub, date, color, size = 132, seed = "" }: { name: string; sub?: string; date?: string; color: string; size?: number; seed?: string }) {
+  // A hand-pressed look: each invoice gets its own tilt (-22°..-4° or 4°..14°)
+  // and a small nudge, seeded by the invoice so it never changes on re-render.
+  const r1 = seededUnit(seed + "|tilt");
+  const tilt = r1 < 0.7 ? -22 + (r1 / 0.7) * 18 : 4 + ((r1 - 0.7) / 0.3) * 10;
+  const dx = Math.round((seededUnit(seed + "|x") - 0.5) * 36);
+  const dy = Math.round((seededUnit(seed + "|y") - 0.5) * 12);
+  const opacity = 0.32 + seededUnit(seed + "|ink") * 0.12;
+  const id = React.useId().replace(/:/g, "");
+  const top = (name || "Company").toUpperCase();
+  const bottom = (sub || "").toUpperCase();
+  // Shrink long names so they stay on the upper half of the ring.
+  const topSize = Math.max(7, Math.min(12, 150 / Math.max(top.length, 1)));
+  const botSize = Math.max(6, Math.min(9, 120 / Math.max(bottom.length, 1)));
+  return (
+    <svg width={size} height={size} viewBox="0 0 120 120" aria-label={`${name} stamp`} style={{ transform: `translate(${dx}px, ${dy}px) rotate(${tilt.toFixed(1)}deg)`, opacity, flexShrink: 0 }}>
+      <defs>
+        <path id={id + "t"} d="M 18 60 A 42 42 0 0 1 102 60" />
+        <path id={id + "b"} d="M 14 60 A 46 46 0 0 0 106 60" />
+      </defs>
+      <circle cx="60" cy="60" r="57" fill="none" stroke={color} strokeWidth="2.6" />
+      <circle cx="60" cy="60" r="35" fill="none" stroke={color} strokeWidth="1.3" />
+      <text fill={color} fontSize={topSize} fontWeight="800" letterSpacing="1" textAnchor="middle">
+        <textPath href={`#${id}t`} startOffset="50%">{top}</textPath>
+      </text>
+      {bottom && (
+        <text fill={color} fontSize={botSize} fontWeight="700" letterSpacing=".8" textAnchor="middle">
+          <textPath href={`#${id}b`} startOffset="50%">{bottom}</textPath>
+        </text>
+      )}
+      <text x="60" y="58" fill={color} fontSize="10.5" fontWeight="900" letterSpacing="1.2" textAnchor="middle">APPROVED</text>
+      {date && <text x="60" y="71" fill={color} fontSize="7.5" fontWeight="700" textAnchor="middle">{date}</text>}
+      <text x="22" y="64" fill={color} fontSize="9" textAnchor="middle">★</text>
+      <text x="98" y="64" fill={color} fontSize="9" textAnchor="middle">★</text>
+    </svg>
+  );
 }
 
 /* Renders a real invoice using a template for STYLE + static content, while
@@ -91,6 +136,15 @@ function RenderBlock({ block, invoice, doc }: { block: Block; invoice: Invoice; 
   const sup = invoice.supplier;
   const cus = invoice.customer;
   const lines = (s: string) => (s || "").split("\n").map((l, i) => <div key={i}>{l || " "}</div>);
+  // Free-text blocks can reference the invoice ("Thanks for shopping with {{company}}").
+  const textCtx: Record<string, string> = {
+    company: sup?.name || "",
+    customer: cus?.contact || cus?.store || "",
+    number: invoice.number || "",
+    date: invoice.date || "",
+    due: invoice.dueDate || "",
+    orderId: invoice.orderId || "",
+  };
 
   switch (block.type) {
     case "header":
@@ -203,6 +257,12 @@ function RenderBlock({ block, invoice, doc }: { block: Block; invoice: Invoice; 
     }
     case "totals": {
       const t = compTotals(invoice.lines, invoice.amountPaid, taxOf(invoice));
+      // The stamp sits in the empty space left of the totals column.
+      const stamp = invoice.stamp && sup ? (
+        <div style={{ flex: 1, display: "flex", alignItems: "flex-end", justifyContent: "center", paddingTop: 10 }}>
+          <CompanyStamp name={sup.name} sub={sup.taxId || sup.website} date={invoice.date} color={STAMP_INK} seed={invoice.id + invoice.number} />
+        </div>
+      ) : null;
       const row = (label: string, val: string, strong?: boolean, color?: string, key?: React.Key) => (
         <div key={key} style={{ display: "flex", justifyContent: "space-between", padding: "5px 0", fontSize: strong ? 14 : 12, fontWeight: strong ? 800 : 500 }}>
           <span style={{ color: strong ? "#1e2433" : muted }}>{label}</span>
@@ -221,7 +281,8 @@ function RenderBlock({ block, invoice, doc }: { block: Block; invoice: Invoice; 
       if (tokenized) {
         const { raw, fmt } = totalsCtx(t, invoice.currency);
         return (
-          <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 20, breakInside: "avoid" }}>
+          <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "flex-end", marginBottom: 20, breakInside: "avoid" }}>
+            {stamp}
             <div style={{ width: 270 }}>
               {customRows.map((r, i) => {
                 const sole = singleToken(r.value);
@@ -240,7 +301,8 @@ function RenderBlock({ block, invoice, doc }: { block: Block; invoice: Invoice; 
       }
 
       return (
-        <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 20, breakInside: "avoid" }}>
+        <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "flex-end", marginBottom: 20, breakInside: "avoid" }}>
+          {stamp}
           <div style={{ width: 270 }}>
             {row("Subtotal", money(t.subtotal))}
             {row("Discount", "−" + money(t.discount), false, "#d64545")}
@@ -272,9 +334,9 @@ function RenderBlock({ block, invoice, doc }: { block: Block; invoice: Invoice; 
       );
     }
     case "heading":
-      return <div style={{ fontSize: (p.size as number) || 18, fontWeight: 800, textAlign: (p.align as React.CSSProperties["textAlign"]) || "left", color: (p.color as string) || "#1e2433", margin: "4px 0 8px" }}>{p.text as string}</div>;
+      return <div style={{ fontSize: (p.size as number) || 18, fontWeight: 800, textAlign: (p.align as React.CSSProperties["textAlign"]) || "left", color: (p.color as string) || "#1e2433", margin: "4px 0 8px" }}>{fillTokens(p.text as string, textCtx)}</div>;
     case "text":
-      return <div style={{ fontSize: (p.size as number) || 12, textAlign: (p.align as React.CSSProperties["textAlign"]) || "left", color: (p.color as string) || "#5b6478", lineHeight: 1.7, margin: "2px 0" }}>{lines(p.text as string)}</div>;
+      return <div style={{ fontSize: (p.size as number) || 12, textAlign: (p.align as React.CSSProperties["textAlign"]) || "left", color: (p.color as string) || "#5b6478", lineHeight: 1.7, margin: "2px 0" }}>{lines(fillTokens(p.text as string, textCtx))}</div>;
     case "divider":
       return <div style={{ height: 1, background: (p.color as string) || "#e8ecf3", margin: "12px 0" }} />;
     case "spacer":

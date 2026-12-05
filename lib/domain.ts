@@ -67,6 +67,7 @@ export interface Invoice {
   amountPaid: number;
   taxEnabled: boolean; // snapshot of the company's tax setting (toggleable per invoice)
   taxRate: number; // tax percentage applied to this invoice
+  stamp?: boolean; // print the faded company stamp beside the totals (absent on older invoices = off)
   total: number;
 }
 

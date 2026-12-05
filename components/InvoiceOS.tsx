@@ -12,6 +12,7 @@ import { money, compTotals, taxOf } from "@/lib/calc";
 import { listEntities, saveEntity, saveEntities, deleteEntity } from "@/lib/entitiesApi";
 import { listInvoices, saveInvoice, deleteInvoice } from "@/lib/invoicesApi";
 import { listTemplates } from "@/lib/templatesApi";
+import { randomInvoiceNumber } from "@/lib/invoiceNumber";
 import { seedDemoOnce } from "@/lib/seed";
 import type { TemplateRecord } from "@/lib/templateTypes";
 
@@ -216,8 +217,19 @@ export default class InvoiceOS extends React.Component<InvoiceOSProps, State> {
   };
 
   /* ---------- invoice ops ---------- */
-  newInvoice = () => this.setState({ view: "generator", editingInvoice: null });
-  editInvoice = (inv: Invoice) => this.setState({ view: "generator", editingInvoice: inv });
+  // The Template Builder saves on its own, so re-read templates whenever the
+  // invoice wizard opens — otherwise edits only showed up after a page reload.
+  refreshTemplates = () => {
+    listTemplates().then((templates) => this.setState({ templates }), () => {});
+  };
+  newInvoice = () => {
+    this.setState({ view: "generator", editingInvoice: null });
+    this.refreshTemplates();
+  };
+  editInvoice = (inv: Invoice) => {
+    this.setState({ view: "generator", editingInvoice: inv });
+    this.refreshTemplates();
+  };
   onInvoiceSaved = async (inv: Invoice) => {
     try {
       const saved = await saveInvoice(inv);
@@ -240,7 +252,7 @@ export default class InvoiceOS extends React.Component<InvoiceOSProps, State> {
     }
   };
   onDuplicateInvoice = async (inv: Invoice) => {
-    const copy: Invoice = { ...inv, id: genId("i"), number: inv.number + "-COPY", status: "Pending", lines: inv.lines.map((l) => ({ ...l })) };
+    const copy: Invoice = { ...inv, id: genId("i"), number: randomInvoiceNumber(new Date(), this.state.invoices.map((x) => x.number)), status: "Pending", lines: inv.lines.map((l) => ({ ...l })) };
     try {
       const saved = await saveInvoice(copy);
       this.setState({ invoices: [saved, ...this.state.invoices] });

@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import type { TemplateDoc, TemplateRecord } from "./templateTypes";
+import { uid } from "./templateTypes";
 
 /* Supabase-backed template store, with a localStorage fallback when the
  * client isn't configured (so the builder still works offline). */
@@ -9,7 +10,21 @@ const LS_KEY = "invoiceos.templates";
 function lsLoad(): TemplateRecord[] {
   if (typeof window === "undefined") return [];
   try {
-    return JSON.parse(window.localStorage.getItem(LS_KEY) || "[]");
+    const list: TemplateRecord[] = JSON.parse(window.localStorage.getItem(LS_KEY) || "[]");
+    // Repair lists saved while ids were "local_" + Date.now(): templates created in
+    // the same millisecond (the starter seed) shared one id, so selecting one
+    // selected them all. Give every duplicate a fresh id once and persist it.
+    const seen = new Set<string>();
+    let fixed = false;
+    for (const t of list) {
+      if (seen.has(t.id)) {
+        t.id = uid("local");
+        fixed = true;
+      }
+      seen.add(t.id);
+    }
+    if (fixed) lsSave(list);
+    return list;
   } catch {
     return [];
   }
@@ -42,7 +57,7 @@ export async function saveTemplate(name: string, doc: TemplateDoc, id?: string |
         return list[idx];
       }
     }
-    const rec: TemplateRecord = { id: "local_" + Date.now(), name, doc, published: false, updated_at: new Date().toISOString() };
+    const rec: TemplateRecord = { id: uid("local"), name, doc, published: false, updated_at: new Date().toISOString() };
     lsSave([rec, ...list]);
     return rec;
   }
