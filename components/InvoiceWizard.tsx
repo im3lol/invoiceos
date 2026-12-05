@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useMemo, useRef, useState } from "react";
-import type { Customer, Invoice, InvoiceLine, InvoiceStatus, Product, Supplier } from "@/lib/domain";
+import React, { useCallback, useMemo, useRef, useState } from "react";
+import type { Customer, Invoice, InvoiceLine, InvoiceStatus, Product, StampPos, Supplier, Watermark } from "@/lib/domain";
 import { genId } from "@/lib/domain";
 import type { Column, TemplateDoc, TemplateRecord } from "@/lib/templateTypes";
 import { tokenizeCompanyNames } from "@/lib/templateTokens";
@@ -27,6 +27,8 @@ interface Draft {
   taxEnabled: boolean;
   taxRate: number | string;
   stamp: boolean;
+  stampPos: StampPos | null; // null = default spot beside the totals
+  watermark: Watermark | "";
   lines: InvoiceLine[];
 }
 
@@ -91,6 +93,8 @@ export default function InvoiceWizard({
           taxEnabled: !!initial.taxEnabled,
           taxRate: +initial.taxRate || 0,
           stamp: !!initial.stamp,
+          stampPos: initial.stampPos || null,
+          watermark: initial.watermark || "",
           lines: initial.lines.map((l) => ({ ...l })),
         }
       : {
@@ -107,6 +111,8 @@ export default function InvoiceWizard({
           taxEnabled: !!suppliers[0]?.taxEnabled,
           taxRate: +(suppliers[0]?.taxRate ?? 0) || 0,
           stamp: true,
+          stampPos: null,
+          watermark: "large",
           lines: [],
         },
   );
@@ -117,6 +123,8 @@ export default function InvoiceWizard({
     const s = suppliers.find((x) => x.id === id);
     setDraft((d) => ({ ...d, supplierId: id, taxEnabled: !!s?.taxEnabled, taxRate: +(s?.taxRate ?? 0) || 0 }));
   };
+  // Stable so the memoized InvoicePaper doesn't re-render on unrelated typing.
+  const moveStamp = useCallback((p: StampPos) => setDraft((d) => ({ ...d, stampPos: p })), []);
   const money = (n: number) => formatMoney(n, draft.currency);
   const totals = compTotals(draft.lines, draft.amountPaid, taxOf(draft));
 
@@ -145,6 +153,8 @@ export default function InvoiceWizard({
       taxEnabled: draft.taxEnabled,
       taxRate: +draft.taxRate || 0,
       stamp: draft.stamp,
+      stampPos: draft.stampPos || undefined,
+      watermark: draft.watermark || undefined,
       total: compTotals(draft.lines, draft.amountPaid, taxOf(draft)).total,
     };
   };
@@ -204,6 +214,17 @@ export default function InvoiceWizard({
       setSaving(false);
     }
   };
+
+  const watermarkPicker = (
+    <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, color: "#5b6478", marginTop: 8, marginLeft: step === 3 ? 14 : 0 }}>
+      Watermark
+      <select aria-label="Watermark" value={draft.watermark} onChange={(e) => set({ watermark: e.target.value as Watermark | "" })} style={{ padding: "4px 6px", border: "1px solid #e2e8f5", borderRadius: 6, fontSize: 11.5, fontWeight: 700, background: "#fff" }}>
+        <option value="large">Brand name (one)</option>
+        <option value="double">Brand name (two)</option>
+        <option value="">None</option>
+      </select>
+    </label>
+  );
 
   return (
     <div style={{ animation: "fadein .3s ease" }}>
@@ -371,7 +392,7 @@ export default function InvoiceWizard({
 
           {step === 3 && (
             <div className="print-area" style={{ display: "flex", justifyContent: "center" }}>
-              <InvoicePaper invoice={preview} />
+              <InvoicePaper invoice={preview} onStampMove={moveStamp} />
             </div>
           )}
         </div>
@@ -382,7 +403,7 @@ export default function InvoiceWizard({
             <div style={card}>
               <div style={label}>LIVE PREVIEW</div>
               <div style={{ background: "#f4f7fd", borderRadius: 10, padding: 10, overflow: "hidden" }}>
-                <InvoicePaper invoice={preview} scale={0.46} />
+                <InvoicePaper invoice={preview} scale={0.46} onStampMove={moveStamp} />
               </div>
             </div>
             <div style={card}>
@@ -404,6 +425,16 @@ export default function InvoiceWizard({
                   <input type="checkbox" checked={draft.stamp} onChange={(e) => set({ stamp: e.target.checked })} style={{ accentColor: "#2f6bed" }} />
                   Company stamp
                 </label>
+                {draft.stamp && (
+                  <span style={{ fontSize: 11, color: "#9aa3b5", fontWeight: 600, marginLeft: 8 }}>
+                    {draft.stampPos ? (
+                      <button type="button" onClick={() => set({ stampPos: null })} style={{ border: "none", background: "none", color: "#2f6bed", fontWeight: 700, fontSize: 11, cursor: "pointer", padding: 0 }}>↺ Reset position</button>
+                    ) : (
+                      "Drag the stamp on the invoice to move it"
+                    )}
+                  </span>
+                )}
+                {watermarkPicker}
             </div>
           </div>
         )}
@@ -419,6 +450,16 @@ export default function InvoiceWizard({
                   <input type="checkbox" checked={draft.stamp} onChange={(e) => set({ stamp: e.target.checked })} style={{ accentColor: "#2f6bed" }} />
                   Company stamp
                 </label>
+                {draft.stamp && (
+                  <span style={{ fontSize: 11, color: "#9aa3b5", fontWeight: 600, marginLeft: 8 }}>
+                    {draft.stampPos ? (
+                      <button type="button" onClick={() => set({ stampPos: null })} style={{ border: "none", background: "none", color: "#2f6bed", fontWeight: 700, fontSize: 11, cursor: "pointer", padding: 0 }}>↺ Reset position</button>
+                    ) : (
+                      "Drag the stamp on the invoice to move it"
+                    )}
+                  </span>
+                )}
+                {watermarkPicker}
             </div>
           )}
           {step === 3 && <button onClick={() => window.print()} style={ghost}>Print / PDF</button>}
